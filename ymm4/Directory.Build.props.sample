@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- YMM4 のインストールフォルダ（末尾 \ 必須）。環境変数 YMM4_PATH でも可 -->
+    <YMM4DirPath>C:\YMM4\</YMM4DirPath>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,52 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- 公式ドキュメント準拠（YMM4 v4.47.0.0 以降 .NET 10）。
+         YMM4 本体が .NET 11 へ移行した場合はここを変更する。 -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>AI-VideoProtect.YMM4</AssemblyName>
+    <RootNamespace>AIVideoProtect.YMM4</RootNamespace>
+    <Version>0.1.0</Version>
+    <Product>AI-VideoProtect</Product>
+    <Description>YMM4動画出力プラグイン: AI学習妨害の不可視摂動をFFmpegで入れる</Description>
+
+    <!-- YMM4 のインストールフォルダ。環境変数 YMM4_PATH で指定する。
+         例: setx YMM4_PATH "C:\YMM4\" （末尾の \ 必須）
+         公式サンプルの $(YMM4DirPath) 方式に合わせ、Directory.Build.props
+         での上書きも可能。 -->
+    <YMM4DirPath Condition="'$(YMM4DirPath)' == ''">$(YMM4_PATH)</YMM4DirPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- YMM4 本体の DLL は同梱・再配布しない（Private=false）。 -->
+    <Reference Include="YukkuriMovieMaker.Plugin">
+      <HintPath>$(YMM4DirPath)YukkuriMovieMaker.Plugin.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="YukkuriMovieMaker.Controls">
+      <HintPath>$(YMM4DirPath)YukkuriMovieMaker.Controls.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="CheckYmm4Path" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(YMM4DirPath)' == ''"
+           Text="環境変数 YMM4_PATH に YMM4 のインストールフォルダ（末尾 \ 付き）を設定してください。例: set YMM4_PATH=C:\YMM4\" />
+    <Error Condition="!Exists('$(YMM4DirPath)YukkuriMovieMaker.Plugin.dll')"
+           Text="YukkuriMovieMaker.Plugin.dll が見つかりません: $(YMM4DirPath) 。YMM4_PATH を確認してください。" />
+  </Target>
+
+  <!-- ビルド後に YMM4 のプラグインフォルダへコピー（公式サンプルと同じ方式）。
+       無効化するには -p:DeployToYmm4=false -->
+  <PropertyGroup>
+    <DeployToYmm4 Condition="'$(DeployToYmm4)' == ''">true</DeployToYmm4>
+  </PropertyGroup>
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent"
+          Condition="'$(DeployToYmm4)' == 'true'">
+    <Exec Command="mkdir &quot;$(YMM4DirPath)user\plugin\AI-VideoProtect&quot; &gt; NUL 2&gt;&amp;1&#xD;&#xA;copy /Y &quot;$(TargetPath)&quot; &quot;$(YMM4DirPath)user\plugin\AI-VideoProtect\&quot;" />
+  </Target>
+
+</Project>
