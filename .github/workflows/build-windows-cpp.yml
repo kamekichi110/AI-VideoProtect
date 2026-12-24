@@ -1,0 +1,20 @@
+name: Build Windows C++
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "windows-cpp/**"
+      - ".github/workflows/build-windows-cpp.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S windows-cpp -B windows-cpp/build -A x64
+      - name: Build
+        run: cmake --build windows-cpp/build --config Release
+      - name: Selftest
+        run: windows-cpp/build/Release/aivideoprotect.exe --selftest
