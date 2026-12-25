@@ -180,7 +180,9 @@ function finalArgs(listFile, input, hasAudio, fps, totalSec, outMp4, opts) {
       `anullsrc=channel_layout=stereo:sample_rate=${AUDIO_SAMPLE_RATE}`);
   }
   args.push('-map', '0:v');
-  if (mode === 'normal') {
+  if (mode === 'simple') {
+    args.push('-map', '1:a:0', ...aacEncodeArgs());
+  } else if (mode === 'normal') {
     args.push('-map', '1:a:0', '-af', audioFilterChain(0, totalSec),
       ...aacEncodeArgs());
   } else if (mode === 'wav') {
@@ -240,7 +242,8 @@ function audioAttemptPlan(hasAudio, webkit, inputSilent) {
   const wav = { mode: 'wav', label: '音声をWAVへ正規化してから合成' };
   const direct = { mode: 'normal', label: '音声を直接AAC変換' };
   const wav2 = { mode: 'wav2', label: 'aformat固定チェーンで音声を再抽出して合成' };
-  return webkit ? [wav, direct, wav2] : [direct, wav, wav2];
+  const simple = { mode: 'simple', label: 'フィルタなし最小構成で音声をAAC変換' };
+  return webkit ? [wav, direct, wav2, simple] : [direct, wav, wav2, simple];
 }
 
 // 各試行後の次アクション。verified={audio:bool,silent:bool}
@@ -552,6 +555,9 @@ if (typeof document !== 'undefined') {
         let action;
         try {
           verified = await tryAttempt(att);
+        log(`音声検証詳細（${att.label}）: 音声トラック=${verified.info.audio ? 'あり' : 'なし'}` +
+          ` 平均音量=${verified.meanVolume === null ? '不明' : verified.meanVolume + 'dB'}` +
+          ` 尺=${verified.info.duration || '?'}秒`);
           action = nextAudioAction(info.audio, inputSilent,
             { audio: verified.info.audio, silent: verified.silent }, ai, attempts.length);
         } catch (e) {
