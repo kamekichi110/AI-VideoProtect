@@ -122,7 +122,7 @@ function encodeSegmentArgs(raw, W, H, fps, outMp4) {
   return ['-hide_banner', '-loglevel', 'error',
     '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', `${W}x${H}`, '-r', String(fps),
     '-i', raw, '-an',
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p',
     '-video_track_timescale', String(Math.round(fps * 1000)),
     '-y', outMp4];
 }
@@ -270,7 +270,7 @@ if (typeof module !== 'undefined') {
 // ---------- ブラウザ側 ----------
 if (typeof document !== 'undefined') {
   const $ = id => document.getElementById(id);
-  let ffmpeg = null, cancelled = false;
+  let ffmpeg = null, cancelled = false, coreURLs = null, preflightDone = false;
 
   function log(m) { $('log').textContent += m + '\n'; $('log').scrollTop = 1e9; }
   function setProgress(pct, label) {
@@ -278,8 +278,12 @@ if (typeof document !== 'undefined') {
     if (label) $('phase').textContent = label;
   }
 
-  async function loadFfmpeg() {
-    if (ffmpeg && ffmpeg.loaded) return ffmpeg;
+  // ffmpeg.wasmはexecを繰り返すとwasmメモリが解放されず増え続け、
+  // 18秒級でもOut of boundsで落ちる（実機確認）。そのためバッチごとに
+  // インスタンスを作り直す（forceNew）。コアのblob URLは再利用する。
+  async function loadFfmpeg(forceNew) {
+    if (ffmpeg && ffmpeg.loaded && !forceNew) return ffmpeg;
+    if (ffmpeg) { try { ffmpeg.terminate(); } catch (_) {} ffmpeg = null; }
     if (!window.FFmpegWASM || !window.FFmpegUtil) {
       throw new Error('ffmpeg.wasmライブラリをCDNから読み込めませんでした（ネット接続を確認してください）');
     }
@@ -288,8 +292,13 @@ if (typeof document !== 'undefined') {
     const coreBase = `${CDN}/@ffmpeg/core@${CORE_VER}/dist/umd`;
     log(`ffmpeg.wasmコア（約31MB、シングルスレッド版）をダウンロード中…`);
     setProgress(2, 'コアをダウンロード中（約31MB）');
-    const coreURL = await toBlobURL(`${coreBase}/ffmpeg-core.js`, 'text/javascript');
-    const wasmURL = await toBlobURL(`${coreBase}/ffmpeg-core.wasm`, 'application/wasm');
+    if (!coreURLs) {
+      coreURLs = {
+        coreURL: await toBlobURL(`${coreBase}/ffmpeg-core.js`, 'text/javascript'),
+        wasmURL: await toBlobURL(`${coreBase}/ffmpeg-core.wasm`, 'application/wasm'),
+      };
+    }
+    const { coreURL, wasmURL } = coreURLs;
     // @ffmpeg/ffmpeg はWorkerを生成するためCDN直読み不可（公式ドキュメント）。
     // Workerチャンクをblob化して同一オリジン扱いにする回避策をまず試し、
     // ハング/失敗したら classWorkerURL なしでも試す。
@@ -328,7 +337,7 @@ if (typeof document !== 'undefined') {
         '（CDN/Worker制約の可能性。READMEの同梱手順を参照してください）');
     }
     log('コア読込完了（SharedArrayBuffer/COOP/COEP不要のためSafariでも動作する構成です）');
-    await preflightEncoders();
+    if (!preflightDone) { await preflightEncoders(); preflightDone = true; }
     return ffmpeg;
   }
 
@@ -425,34 +434,74 @@ if (typeof document !== 'undefined') {
 
       const perChunk = framesPerChunk(W, H);
       const chunks = planChunks(totalFrames, perChunk);
-      log(`処理計画: 全${totalFrames}フレーム / ${chunks.length}チャンク（1チャンク最大${perChunk}フレーム）`);
+      // wasmメモリはexecごとに増えるため、約2秒ごとにインスタンスを作り直し、
+      // バッチ成果物はJS側へ読み出してMEMFSを捨てる。
+      const BATCH_FRAMES = 60;
+      const batches = [];
+      for (let s0 = 0; s0 < totalFrames; s0 += BATCH_FRAMES) {
+        batches.push(chunks.filter(c => c.startFrame >= s0 && c.startFrame < s0 + BATCH_FRAMES));
+      }
+      log(`処理計画: 全${totalFrames}フレーム / ${chunks.length}チャンク` +
+        `（1チャンク最大${perChunk}フレーム、${batches.length}バッチでメモリをリセット）`);
+      const inputBytes = await fetchFile(f);
       let doneFrames = 0, actualFrames = 0, compat = true;
 
-      for (let ci = 0; ci < chunks.length; ci++) {
+      for (let bi = 0; bi < batches.length; bi++) {
         if (cancelled) throw new Error('キャンセルされました');
-        const ch = chunks[ci];
-        setProgress(5 + 85 * doneFrames / totalFrames,
-          `フレーム処理中 ${doneFrames}/${totalFrames}（チャンク ${ci + 1}/${chunks.length}）`);
-        await execChecked(
-          extractArgs(input, ch.startFrame / fps, ch.frames, fps, W, H, 'chunk.raw'),
-          `チャンク${ci + 1}のフレーム抽出`);
-        const raw = await ffmpeg.readFile('chunk.raw');
-        await ffmpeg.deleteFile('chunk.raw').catch(() => {});
-        const frameBytes = W * H * 3;
-        const got = Math.floor(raw.length / frameBytes);
-        if (got === 0) throw new Error(`チャンク${ci + 1}でフレームを取得できませんでした`);
-        for (let i = 0; i < got; i++) {
-          if (!embedRgb24Frame(raw, i * frameBytes, W, H, bits, strength, PERM_TABLES, embedFrame))
-            compat = false;
+        if (bi > 0) {
+          await loadFfmpeg(true);
+          await ffmpeg.writeFile(input, inputBytes);
         }
-        await ffmpeg.writeFile('seg.raw', raw.subarray(0, got * frameBytes));
-        const segName = `seg${String(ci).padStart(4, '0')}.mp4`;
-        await execChecked(encodeSegmentArgs('seg.raw', W, H, fps, segName),
-          `チャンク${ci + 1}のエンコード`);
-        await ffmpeg.deleteFile('seg.raw').catch(() => {});
-        segNames.push(segName);
-        doneFrames += ch.frames; actualFrames += got;
+        const localSegs = [];
+        for (const ch of batches[bi]) {
+          if (cancelled) throw new Error('キャンセルされました');
+          setProgress(5 + 85 * doneFrames / totalFrames,
+            `フレーム処理中 ${doneFrames}/${totalFrames}（バッチ ${bi + 1}/${batches.length}）`);
+          await execChecked(
+            extractArgs(input, ch.startFrame / fps, ch.frames, fps, W, H, 'chunk.raw'),
+            `フレーム抽出（${ch.startFrame}フレーム目）`);
+          const raw = await ffmpeg.readFile('chunk.raw');
+          await ffmpeg.deleteFile('chunk.raw').catch(() => {});
+          const frameBytes = W * H * 3;
+          const got = Math.floor(raw.length / frameBytes);
+          if (got === 0) throw new Error(`フレームを取得できませんでした（${ch.startFrame}フレーム目）`);
+          for (let i = 0; i < got; i++) {
+            if (!embedRgb24Frame(raw, i * frameBytes, W, H, bits, strength, PERM_TABLES, embedFrame))
+              compat = false;
+          }
+          await ffmpeg.writeFile('seg.raw', raw.subarray(0, got * frameBytes));
+          const segName = `seg${String(localSegs.length).padStart(4, '0')}.mp4`;
+          await execChecked(encodeSegmentArgs('seg.raw', W, H, fps, segName),
+            `エンコード（${ch.startFrame}フレーム目）`);
+          await ffmpeg.deleteFile('seg.raw').catch(() => {});
+          localSegs.push(segName);
+          doneFrames += ch.frames; actualFrames += got;
+        }
+        // バッチ内セグメントを1本に結合してJS側へ読み出す
+        let batchName = localSegs[0];
+        if (localSegs.length > 1) {
+          const blist = localSegs.map(n => `file '${n}'`).join('\n') + '\n';
+          await ffmpeg.writeFile('blist.txt', new TextEncoder().encode(blist));
+          await execChecked(['-hide_banner', '-loglevel', 'error',
+            '-f', 'concat', '-safe', '0', '-i', 'blist.txt',
+            '-c', 'copy', '-y', 'batch.mp4'], `バッチ${bi + 1}の結合`);
+          batchName = 'batch.mp4';
+        }
+        segNames.push(await ffmpeg.readFile(batchName));
+        log(`バッチ ${bi + 1}/${batches.length} 完了（${doneFrames}/${totalFrames}フレーム）`);
       }
+
+      // 最終結合も新しいインスタンスで（音声用に入力とバッチ成果物を書き戻す）
+      await loadFfmpeg(true);
+      await ffmpeg.writeFile(input, inputBytes);
+      const finalSegNames = [];
+      for (let i = 0; i < segNames.length; i++) {
+        const n = `batch${String(i).padStart(4, '0')}.mp4`;
+        await ffmpeg.writeFile(n, segNames[i]);
+        finalSegNames.push(n);
+      }
+      segNames.length = 0;
+      segNames.push(...finalSegNames);
 
       log(compat ? '妨害パターン割当: 互換テーブル内'
         : '注意: この解像度はテーブル外のため他版復号と非互換（妨害自体は有効）');
