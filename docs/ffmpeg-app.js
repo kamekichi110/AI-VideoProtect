@@ -270,7 +270,7 @@ if (typeof module !== 'undefined') {
 // ---------- ブラウザ側 ----------
 if (typeof document !== 'undefined') {
   const $ = id => document.getElementById(id);
-  let ffmpeg = null, cancelled = false, coreURLs = null, preflightDone = false;
+  let ffmpeg = null, cancelled = false, coreURLs = null, preflightDone = false, loadAttemptOrder = null;
 
   function log(m) { $('log').textContent += m + '\n'; $('log').scrollTop = 1e9; }
   function setProgress(pct, label) {
@@ -314,7 +314,9 @@ if (typeof document !== 'undefined') {
       { coreURL, wasmURL },
     ];
     let lastErr = null;
-    for (const opts of attempts) {
+    const order = loadAttemptOrder || attempts.map((_, i) => i);
+    for (const ai of order) {
+      const opts = attempts[ai];
       ffmpeg = new FFmpeg();
       try {
         await Promise.race([
@@ -323,6 +325,7 @@ if (typeof document !== 'undefined') {
             () => rej(new Error('コア読込タイムアウト（60秒）')), 60000)),
         ]);
         lastErr = null;
+        loadAttemptOrder = [ai, ...order.filter(i => i !== ai)];
         break;
       } catch (e) {
         lastErr = e;
@@ -450,7 +453,7 @@ if (typeof document !== 'undefined') {
         if (cancelled) throw new Error('キャンセルされました');
         if (bi > 0) {
           await loadFfmpeg(true);
-          await ffmpeg.writeFile(input, inputBytes);
+          await ffmpeg.writeFile(input, inputBytes.slice());
         }
         const localSegs = [];
         for (const ch of batches[bi]) {
@@ -493,7 +496,7 @@ if (typeof document !== 'undefined') {
 
       // 最終結合も新しいインスタンスで（音声用に入力とバッチ成果物を書き戻す）
       await loadFfmpeg(true);
-      await ffmpeg.writeFile(input, inputBytes);
+      await ffmpeg.writeFile(input, inputBytes.slice());
       const finalSegNames = [];
       for (let i = 0; i < segNames.length; i++) {
         const n = `batch${String(i).padStart(4, '0')}.mp4`;
