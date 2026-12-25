@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI-VideoProtect Web - AI学習妨害（ブラウザ内処理）</title>
+<style>
+ body{font-family:sans-serif;max-width:820px;margin:0 auto;padding:20px 14px;line-height:1.7}
+ label{display:block;margin:.7em 0 .2em;font-weight:bold}
+ input,select{width:100%;padding:8px;box-sizing:border-box}
+ button{padding:10px 22px;margin:1em .5em 1em 0;font-size:1em}
+ #log{background:#111;color:#ddd;padding:10px;white-space:pre-wrap;min-height:4em;font-size:.9em;max-height:40vh;overflow:auto}
+ .warn{border:2px solid #c0392b;padding:8px 12px;border-radius:8px}
+ .note{border:1px solid #888;padding:8px 12px;border-radius:8px}
+ #barwrap{background:#ddd;height:18px;border-radius:9px;overflow:hidden}
+ #bar{background:#2e7d32;height:100%;width:0;transition:width .3s}
+</style>
+<script src="perm-tables.js"></script>
+<script src="frameprotect.js"></script>
+<!-- ffmpeg.wasm（バージョン固定）。動画データは送信されません。
+     コア約31MBは「処理開始」時にCDNから取得します（シングルスレッド版のため
+     SharedArrayBuffer / COOP / COEP 不要で、Safariでも動作する構成です） -->
+<script src="vendor/ffmpeg.js"></script>
+<script src="vendor/util.js"></script>
+<script src="ffmpeg-app.js"></script>
+</head>
+<body>
+<h1>AI-VideoProtect Web ffmpeg.wasm版</h1>
+<p>動画を<strong>アップロードせず</strong>ブラウザ内で、強度別の不可視AI学習妨害処理だけを行い
+<strong>MP4</strong>で出力します（宣言カード・QRは付けず、メタデータのみ付与。尺は入力どおり）。
+<a href="canvas.html">Canvas版（軽量）</a>もあります。Safari系では音声対策のあるこちらが本命です。</p>
+<p class="warn">これはAI学習を止めることを保証するものではありません。
+学習データとしての利用を妨げるための不可視の輝度摂動です。</p>
+<p class="note"><strong>初回はffmpeg.wasmコア約31MBをCDNからダウンロードします</strong>
+（動画自体は外部送信されません）。シングルスレッド版のため処理は遅めです。
+メモリ制限があるため<strong>短い動画推奨</strong>（目安: 3分以内）。特にiOS Safariは
+メモリ回収が厳しく、長尺・高解像度ではタブが落ちる場合があります。
+その場合はCanvas版かPython版を使ってください。音声はAAC 44.1kHz/ステレオ/128kbpsへ正規化し、出力後に音声トラックを検証します（欠落時は自動再試行し、無音になる場合は明示警告します）。</p>
+
+<label>動画ファイル</label>
+<input type="file" id="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv">
+<label>強度（AI学習妨害の強さ）</label>
+<select id="strength">
+<option value="weak">弱い weak（目標輝度差D=6・最大シフト4.5／画質影響小・妨害弱）</option>
+<option value="normal" selected>標準 normal（D=8・最大シフト5.5）</option>
+<option value="strong">強い strong（D=10・最大シフト7／妨害強・平坦部で目立つ場合あり）</option>
+</select>
+<button id="run">処理開始（初回は約31MBダウンロード）</button>
+<button id="cancel" disabled>キャンセル</button>
+<a id="dl" style="display:none">ダウンロード</a>
+<div id="phase">待機中</div>
+<div id="barwrap"><div id="bar"></div></div>
+<pre id="log"></pre>
+
+</body>
+</html>
