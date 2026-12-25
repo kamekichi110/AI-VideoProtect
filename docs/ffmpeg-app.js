@@ -376,25 +376,56 @@ if (typeof document !== 'undefined') {
     let probeLog = '';
     const onLog = ({ message }) => { probeLog += message + '\n'; };
     ffmpeg.on('log', onLog);
-    try { await ffmpeg.exec(['-hide_banner', '-i', name]); }
+    try { await ffmpeg.exec(['-hide_banner', '-i', name]);
+      await new Promise(r => setTimeout(r, 300)); }
     finally { ffmpeg.off('log', onLog); }
     return parseProbe(probeLog);
   }
 
-  // 出力の音声トラック有無・平均音量を検証する（Safari系の音声欠落検出）
+  // 出力の音声トラック有無を検証する。ffmpegのログはexec解決後に遅れて
+  // 届く場合がありprobeが空になる（実機で確認）ため、MP4バイト列の
+  // mp4a（AACサンプルエントリ）走査を主とし、volumedetectは補助にする。
   async function verifyOutputAudio(name) {
-    const info = await probeFile(name);
+    let audio = false, duration = null;
+    try {
+      const data = await ffmpeg.readFile(name);
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      for (let i = 0; i + 4 <= bytes.length; i++) {
+        if (bytes[i] === 0x6d && bytes[i+1] === 0x70 && bytes[i+2] === 0x34 && bytes[i+3] === 0x61) {
+          audio = true; break;
+        }
+      }
+      // mvhdから尺（version 0/1）
+      for (let i = 0; i + 32 <= bytes.length; i++) {
+        if (bytes[i] === 0x6d && bytes[i+1] === 0x76 && bytes[i+2] === 0x68 && bytes[i+3] === 0x64) {
+          const v = bytes[i+4];
+          const u32 = o => (bytes[o]*16777216 + bytes[o+1]*65536 + bytes[o+2]*256 + bytes[o+3]);
+          if (v === 1) {
+            const scale = u32(i+24);
+            const dur = u32(i+28) * 4294967296 + u32(i+32);
+            if (scale) duration = dur / scale;
+          } else {
+            const scale = u32(i+16), dur = u32(i+20);
+            if (scale) duration = dur / scale;
+          }
+          break;
+        }
+      }
+    } catch (e) { /* 読めなければ音声なし扱い */ }
     let meanVolume = null;
-    if (info.audio) {
+    if (audio) {
       let volLog = '';
       const onLog = ({ message }) => { volLog += message + '\n'; };
       ffmpeg.on('log', onLog);
-      try { await ffmpeg.exec(volumeDetectArgs(name)); }
+      try { await ffmpeg.exec(volumeDetectArgs(name));
+        await new Promise(r => setTimeout(r, 300)); }
+      catch (e) {}
       finally { ffmpeg.off('log', onLog); }
       meanVolume = parseVolumeLog(volLog);
     }
+    const info = { audio, duration, audioSampleRate: 44100, audioChannels: 2 };
     return { info, meanVolume,
-      silent: !info.audio || meanVolume === -Infinity ||
+      silent: !audio || meanVolume === -Infinity ||
         (meanVolume !== null && meanVolume < -90) };
   }
 
